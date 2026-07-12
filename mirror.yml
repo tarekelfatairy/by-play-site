@@ -1,0 +1,65 @@
+name: mirror-site
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency: mirror
+
+jobs:
+  mirror:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Crawl pages from live site
+        run: |
+          set -x
+          rm -rf raw && mkdir raw
+          cd raw
+          wget --recursive --level=6 --no-parent \
+               --adjust-extension --no-host-directories \
+               --restrict-file-names=unix --tries=3 --timeout=30 \
+               -e robots=off --user-agent="Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36" \
+               https://www.by-play.com/ || true
+          wget -q -e robots=off --user-agent="Mozilla/5.0" -O sitemap.xml https://www.by-play.com/sitemap.xml || true
+          wget -q -e robots=off --user-agent="Mozilla/5.0" -O robots.txt https://www.by-play.com/robots.txt || true
+          curl -s -A "Mozilla/5.0" https://www.by-play.com/definitely-missing-xyz -o 404.html || true
+          if [ -s sitemap.xml ]; then
+            grep -o '<loc>[^<]*</loc>' sitemap.xml | sed 's/<[^>]*>//g' | while read -r u; do
+              p="${u#https://www.by-play.com/}"
+              p="${p#http://www.by-play.com/}"
+              p="${p%/}"
+              [ -z "$p" ] && continue
+              [ "$p" = "$u" ] && continue
+              if [ ! -f "$p.html" ] && [ ! -f "$p/index.html" ] && [ ! -f "$p" ]; then
+                wget -q -x --no-host-directories --adjust-extension -e robots=off --user-agent="Mozilla/5.0" "$u" || true
+              fi
+            done
+          fi
+          echo "----- files crawled -----"
+          find . -type f | sort
+
+      - name: Localize assets and prep forms
+        run: node .github/localize.mjs raw
+
+      - name: Pretty URLs + assemble site dir
+        run: |
+          rm -rf site && mkdir site
+          cp -r raw/. site/
+          cd site
+          find . -type f -name "*.html" ! -name "index.html" ! -name "404.html" ! -name "thanks.html" | while read -r f; do
+            d="${f%.html}"
+            mkdir -p "$d" && mv "$f" "$d/index.html"
+          done
+          echo "----- final site tree -----"
+          find . -type f | sort
+
+      - name: Commit mirrored site
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A site
+          git commit -m "Mirror of live by-play.com" || echo "nothing to commit"
+          git push
